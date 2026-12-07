@@ -3,73 +3,36 @@ const picker = document.getElementById("ipaPicker");
 const appList = document.getElementById("appList");
 
 let databasePromise = null;
+let plistParserPromise = null;
 
 const status = document.createElement("p");
-
 status.style.cssText =
   "color:#55a5ff;font-size:13px;margin:12px 0;overflow-wrap:anywhere;";
 
 picker.insertAdjacentElement("afterend", status);
-
-// STATUS DISPLAY
 
 function showStatus(message, error = false) {
   status.textContent = message;
   status.style.color = error ? "#ff7180" : "#55a5ff";
 }
 
-// DATABASE CONNECTION
+// DATABASE
 
 function getDatabase() {
   if (databasePromise) return databasePromise;
 
   databasePromise = new Promise((resolve, reject) => {
-
-    if (!window.indexedDB) {
-      reject(new Error("IndexedDB is unavailable."));
-      return;
-    }
-
-    let request;
-
-    try {
-      request = window.indexedDB.open("MultiStoreDB", 2);
-    } catch (error) {
-      reject(error);
-      return;
-    }
+    const request = indexedDB.open("MultiStoreDB", 2);
 
     request.onupgradeneeded = event => {
       const db = event.target.result;
-
       if (!db.objectStoreNames.contains("apps")) {
-        db.createObjectStore("apps", {
-          keyPath: "id"
-        });
+        db.createObjectStore("apps", { keyPath: "id" });
       }
     };
 
-    request.onsuccess = () => {
-      const db = request.result;
-
-      db.onclose = () => {
-        databasePromise = null;
-      };
-
-      resolve(db);
-    };
-
-    request.onerror = () => {
-      reject(
-        request.error ||
-        new Error("Database failed to open.")
-      );
-    };
-
-    request.onblocked = () => {
-      reject(new Error("Database opening blocked."));
-    };
-
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   }).catch(error => {
     databasePromise = null;
     throw error;
@@ -78,84 +41,171 @@ function getDatabase() {
   return databasePromise;
 }
 
-// SAVE IPA
-
 async function saveApp(app) {
   const db = await getDatabase();
 
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(
-      "apps",
-      "readwrite"
-    );
-
-    transaction.objectStore("apps").put(app);
-
-    transaction.oncomplete = resolve;
-
-    transaction.onerror = () => {
-      reject(transaction.error);
-    };
-
-    transaction.onabort = () => {
-      reject(transaction.error);
-    };
+    const tx = db.transaction("apps", "readwrite");
+    tx.objectStore("apps").put(app);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   });
 }
-
-// GET IPA LIBRARY
 
 async function getApps() {
   const db = await getDatabase();
 
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(
-      "apps",
-      "readonly"
-    );
-
-    const request = transaction
-      .objectStore("apps")
-      .getAll();
-
-    request.onsuccess = () => {
-      resolve(request.result);
-    };
-
-    request.onerror = () => {
-      reject(request.error);
-    };
+    const tx = db.transaction("apps", "readonly");
+    const request = tx.objectStore("apps").getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
 }
-
-// DELETE IPA
 
 async function deleteApp(id) {
   const db = await getDatabase();
 
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(
-      "apps",
-      "readwrite"
-    );
-
-    transaction.objectStore("apps").delete(id);
-
-    transaction.oncomplete = resolve;
-
-    transaction.onerror = () => {
-      reject(transaction.error);
-    };
+    const tx = db.transaction("apps", "readwrite");
+    tx.objectStore("apps").delete(id);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
   });
 }
 
-// FORMAT FILE SIZE
+// LOAD PROPERTY LIST PARSER
 
-function formatSize(bytes) {
-  return (bytes / 1048576).toFixed(1) + " MB";
+async function getPlistParser() {
+  if (!plistParserPromise) {
+    plistParserPromise = import(
+      "https://esm.sh/plist@5.1.2"
+    ).then(module => module.parse);
+  }
+
+  return plistParserPromise;
 }
 
-// DISPLAY APP LIBRARY
+// CONVERT ICON TO DATA URL
+
+function blobToDataURL(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+
+    reader.readAsDataURL(blob);
+  });
+}
+
+// EXTRACT IPA METADATA
+
+async function inspectIPA(file) {
+  if (!window.JSZip) {
+    throw new Error("ZIP extraction library did not load.");
+  }
+
+  showStatus("Opening IPA archive...");
+
+  const zip = await JSZip.loadAsync(file);
+
+  const infoPath = Object.keys(zip.files).find(path =>
+    /^Payload\/[^/]+\.app\/Info\.plist$/i.test(path)
+  );
+
+  if (!infoPath) {
+    throw new Error("No application Info.plist found.");
+  }
+
+  showStatus("Reading application information...");
+
+  const plistFile = zip.file(infoPath);
+  const plistBytes = await plistFile.async("uint8array");
+
+  const parsePlist = await getPlistParser();
+  const info = parsePlist(plistBytes);
+
+  if (!info || typeof info !== "object") {
+    throw new Error("Invalid application Info.plist.");
+  }
+
+  const appName =
+    info.CFBundleDisplayName ||
+    info.CFBundleName ||
+    file.name.replace(/\.ipa$/i, "");
+
+  const bundleID = info.CFBundleIdentifier || "Unknown";
+  const version = info.CFBundleShortVersionString || "Unknown";
+  const build = info.CFBundleVersion || "Unknown";
+
+  // FIND APPLICATION ICON
+
+  const iconNames = [];
+
+  const primaryIcon =
+    info.CFBundleIcons?.CFBundlePrimaryIcon;
+
+  if (primaryIcon?.CFBundleIconFiles) {
+    iconNames.push(...primaryIcon.CFBundleIconFiles);
+  }
+
+  if (info.CFBundleIconFiles) {
+    iconNames.push(...info.CFBundleIconFiles);
+  }
+
+  const appFolder = infoPath.replace(/Info\.plist$/i, "");
+
+  const pngFiles = Object.keys(zip.files).filter(path =>
+    path.startsWith(appFolder) &&
+    /\.png$/i.test(path) &&
+    !zip.files[path].dir
+  );
+
+  let iconPath = null;
+
+  for (const iconName of iconNames) {
+    const matches = pngFiles.filter(path => {
+      const filename = path.split("/").pop();
+      return filename === iconName + ".png" ||
+        filename.startsWith(iconName + "@");
+    });
+
+    if (matches.length) {
+      iconPath = matches.sort((a, b) =>
+        b.length - a.length
+      )[0];
+      break;
+    }
+  }
+
+  if (!iconPath) {
+    iconPath = pngFiles.find(path =>
+      /AppIcon.*\.png$/i.test(path)
+    ) || null;
+  }
+
+  let iconData = null;
+
+  if (iconPath) {
+    const iconBlob = await zip.file(iconPath).async("blob");
+
+    if (iconBlob.size < 2 * 1024 * 1024) {
+      iconData = await blobToDataURL(iconBlob);
+    }
+  }
+
+  return {
+    name: appName,
+    bundleID,
+    version,
+    build,
+    iconData
+  };
+}
+
+// DISPLAY LIBRARY
 
 async function loadApps() {
   const apps = await getApps();
@@ -163,18 +213,15 @@ async function loadApps() {
   document.getElementById("ipaCount").textContent =
     apps.length;
 
-  // Native installation count will be added later.
   document.getElementById("appCount").textContent = "0";
 
-  if (apps.length === 0) {
+  if (!apps.length) {
     appList.className = "empty";
-
     appList.innerHTML = `
       <div class="empty-icon">＋</div>
       <h3>No apps yet</h3>
       <p>Import an IPA to start building your library.</p>
     `;
-
     return;
   }
 
@@ -182,13 +229,22 @@ async function loadApps() {
   appList.innerHTML = "";
 
   apps.forEach(app => {
-
     const item = document.createElement("div");
     item.className = "app-card";
 
     const icon = document.createElement("div");
     icon.className = "app-icon";
-    icon.textContent = "📦";
+
+    if (app.iconData) {
+      const image = document.createElement("img");
+      image.src = app.iconData;
+      image.alt = app.name + " icon";
+      image.style.cssText =
+        "width:100%;height:100%;object-fit:contain;border-radius:13px;";
+      icon.appendChild(image);
+    } else {
+      icon.textContent = "📦";
+    }
 
     const info = document.createElement("div");
     info.className = "app-info";
@@ -197,118 +253,87 @@ async function loadApps() {
     title.textContent = app.name;
 
     const details = document.createElement("span");
-    details.textContent = formatSize(app.size);
+    details.textContent =
+      "Version " + app.version + " · " +
+      (app.size / 1048576).toFixed(1) + " MB";
 
-    info.append(title, details);
+    const bundle = document.createElement("span");
+    bundle.textContent = app.bundleID;
+
+    info.append(title, details, bundle);
 
     const remove = document.createElement("button");
     remove.className = "remove-button";
     remove.textContent = "×";
 
     remove.onclick = async () => {
-      try {
+      if (confirm("Remove " + app.name + "?")) {
         await deleteApp(app.id);
         await loadApps();
-        showStatus("App removed successfully.");
-      } catch (error) {
-        showStatus(error.message, true);
+        showStatus("App removed.");
       }
     };
 
     item.append(icon, info, remove);
     appList.appendChild(item);
-
   });
 }
 
-// IPA IMPORT
+// IMPORT IPA
 
 picker.addEventListener("change", async event => {
-
-  const files = Array.from(
-    event.target.files || []
-  );
-
-  if (!files.length) {
-    showStatus("No file selected.", true);
-    return;
-  }
+  const files = Array.from(event.target.files || []);
 
   for (const file of files) {
-
     try {
-
       if (!file.name.toLowerCase().endsWith(".ipa")) {
         throw new Error("Please select an IPA file.");
       }
 
-      if (!file.size) {
-        throw new Error("The selected file is empty.");
-      }
+      showStatus("Inspecting " + file.name + "...");
 
-      showStatus("Importing " + file.name + "...");
+      const metadata = await inspectIPA(file);
 
-      const app = {
-        id: crypto.randomUUID
-          ? crypto.randomUUID()
-          : Date.now().toString() + Math.random(),
+      showStatus("Saving " + metadata.name + "...");
 
-        name: file.name.replace(/\.ipa$/i, ""),
+      await saveApp({
+        id: crypto.randomUUID(),
         filename: file.name,
         size: file.size,
-        file: file,
-        dateAdded: Date.now()
-      };
+        file,
+        dateAdded: Date.now(),
+        name: metadata.name,
+        bundleID: metadata.bundleID,
+        version: metadata.version,
+        build: metadata.build,
+        iconData: metadata.iconData
+      });
 
-      await saveApp(app);
       await loadApps();
 
       showStatus(
-        "Successfully imported " + file.name
+        "Successfully imported " + metadata.name
       );
 
     } catch (error) {
-
-      console.error("MultiStore import error:", error);
-
-      showStatus(
-        "Import failed: " + error.message,
-        true
-      );
-
+      console.error("IPA extraction error:", error);
+      showStatus("Import failed: " + error.message, true);
     }
   }
 
   picker.value = "";
-
 });
 
-// INITIALISE AND TEST STORAGE
+// STARTUP
 
 async function initialise() {
-
-  showStatus("Checking storage capabilities...");
-
-  showStatus(
-    "IndexedDB available: " + !!window.indexedDB
-  );
-
   try {
-
+    showStatus("Loading MultiStore...");
     await getDatabase();
     await loadApps();
-
-    showStatus("Database ready!");
-
+    showStatus("MultiStore ready!");
   } catch (error) {
-
-    console.error("MultiStore storage error:", error);
-
-    showStatus(
-      "Storage unavailable: " + error.message,
-      true
-    );
-
+    showStatus("Storage error: " + error.message, true);
   }
 }
 
