@@ -1,0 +1,77 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#101116">
+<title>MultiStore</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">M</span>
+    <span>MultiStore</span>
+  </div>
+  <button class="settings">⚙</button>
+</header>
+
+<main>
+  <section class="welcome">
+    <p class="muted">APP MANAGER</p>
+    <h1>Your apps.<br>One place.</h1>
+    <p>Manage your sideloaded apps and IPA library.</p>
+  </section>
+
+  <section class="stats">
+    <div class="stat">
+      <strong id="appCount">0</strong>
+      <span>Apps installed</span>
+    </div>
+    <div class="stat">
+      <strong id="ipaCount">0</strong>
+      <span>IPA library</span>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-heading">
+      <h2>My Apps</h2>
+      <button onclick="document.getElementById('ipaPicker').click()">
+        + Add App
+      </button>
+    </div>
+
+    <input type="file" id="ipaPicker" accept=".ipa" hidden>
+
+    <div id="appList" class="empty">
+      <div class="empty-icon">＋</div>
+      <h3>No apps yet</h3>
+      <p>Import an IPA to start building your library.</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Tools</h2>
+    <div class="tools">
+      <div class="tool">📦<span>IPA Library</span></div>
+      <div class="tool">🔏<span>Signing</span></div>
+      <div class="tool">🔄<span>Refresh</span></div>
+      <div class="tool">📚<span>Sources</span></div>
+    </div>
+  </section>
+</main>
+
+<nav class="navigation">
+  <span class="active">⌂<small>Home</small></span>
+  <span>▦<small>Library</small></span>
+  <span>＋<small>Add</small></span>
+  <span>⚙<small>Settings</small></span>
+</nav>
+
+<script src="script.js"></script>
+</body>
+</html>
